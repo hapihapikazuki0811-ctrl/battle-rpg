@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>ターン制バトルRPG</title>
+<style>
+body { font-family: sans-serif; background:#222; color:#eee; }
+#game { display:flex; gap:10px; }
+#status, #shop { width:220px; border:1px solid #555; padding:10px; }
+#log { flex:1; height:400px; overflow-y:auto; border:1px solid #555; padding:10px; background:#111; }
+button { margin:3px 0; width:100%; }
+.log-player { color:#7fd7ff; }
+.log-enemy { color:#ff7f7f; }
+.log-system { color:#aaa; }
+.log-critical { color:yellow; font-weight:bold; }
+.log-metal { color:greenyellow; font-weight:bold; }
+.log-boss { color:red; font-weight:bold; }
+</style>
+</head>
+<body>
+
+<h1>ターン制バトルRPG</h1>
+
+<div id="game">
+  <div id="status"></div>
+
+  <div>
+    <button onclick="attack()">攻撃</button>
+    <button onclick="run()">逃げる</button>
+    <button onclick="usePotion()">ポーション</button>
+    <button onclick="startBattle()">通常戦闘</button>
+    <button onclick="startBoss()">ボス戦</button>
+    <button onclick="openShop()">ショップ</button>
+  </div>
+
+  <div id="log"></div>
+
+  <div id="shop" style="display:none;"></div>
+</div>
+
+<script>
+/* ===== プレイヤー ===== */
+let player={
+  lv:1, exp:0, nextExp:10,
+  hp:50, maxHp:50,
+  atk:5, def:3,
+  gold:0,
+  potion:3,
+  potionHeal:10,
+  weapon:{name:"素手", atk:0},
+  crit:0.01,
+  stats:{
+    kill:0, run:0, potion:0, goldTotal:0
+  }
+};
+
+/* ===== 敵 ===== */
+const normalEnemies=[
+  {name:"スライム", hp:25, atk:5, minDmg:2, exp:8, gold:8},
+  {name:"ゴブリン", hp:32, atk:6, minDmg:2, exp:11, gold:12},
+  {name:"ウルフ", hp:45, atk:9, minDmg:3, exp:18, gold:20},
+  {name:"オーク", hp:65, atk:13, minDmg:4, exp:28, gold:32},
+  {name:"リザードマン", hp:80, atk:15, minDmg:5, exp:35, gold:40},
+  {name:"オーガ", hp:110, atk:18, minDmg:6, exp:50, gold:60},
+  {name:"ダークオーガ", hp:130, atk:20, minDmg:7, exp:60, gold:70},
+  {name:"デーモン", hp:160, atk:23, minDmg:8, exp:80, gold:95},
+  {name:"ヘルデーモン", hp:190, atk:26, minDmg:9, exp:95, gold:110},
+  {name:"ブラックナイト", hp:230, atk:30, minDmg:11, exp:120, gold:150},
+  {name:"ヘルロード", hp:270, atk:33, minDmg:13, exp:150, gold:180}
+];
+
+const specialEnemies=[
+  {name:"メタルスライム", hp:15, atk:3, minDmg:1, exp:120, gold:8, metal:true},
+  {name:"ゴールドスライム", hp:25, atk:4, minDmg:2, exp:18, gold:220}
+];
+
+const kingEnemies=[
+  {name:"メタルキングスライム", hp:30, atk:4, minDmg:2, exp:500, gold:30, metal:true},
+  {name:"ゴールドキングスライム", hp:40, atk:5, minDmg:3, exp:45, gold:900}
+];
+
+/* ===== ボス ===== */
+const bossBase={
+  name:"魔王",
+  maxHp:1200,
+  atk:38,
+  def:15,
+  minDmg:18
+};
+
+let enemy=null;
+let isBoss=false;
+let escapeCount=0;
+let bossEnraged=false;
+
+/* ===== 表示 ===== */
+function log(msg,cls="log-system"){
+  const div=document.createElement("div");
+  div.className=cls;
+  div.innerHTML=msg;
+  document.getElementById("log").appendChild(div);
+  document.getElementById("log").scrollTop=99999;
+}
+
+function updateStatus(){
+  document.getElementById("status").innerHTML=`
+  <b>Lv</b>${player.lv}<br>
+  HP ${player.hp}/${player.maxHp}<br>
+  ATK ${player.atk+player.weapon.atk} DEF ${player.def}<br>
+  EXP ${player.exp}/${player.nextExp}<br>
+  GOLD ${player.gold}<br>
+  POTION ${player.potion}<br>
+  武器 ${player.weapon.name}(+${player.weapon.atk})`;
+}
+
+/* ===== 戦闘開始 ===== */
+function startBattle(){
+  isBoss=false; bossEnraged=false;
+  escapeCount=0;
+
+  let r=Math.random();
+  if(player.lv>=15 && r<0.01) enemy=JSON.parse(JSON.stringify(kingEnemies[Math.floor(Math.random()*2)]));
+  else if(r<0.05) enemy=JSON.parse(JSON.stringify(specialEnemies[Math.floor(Math.random()*2)]));
+  else enemy=JSON.parse(JSON.stringify(normalEnemies[Math.min(normalEnemies.length-1,Math.floor(Math.random()*(player.lv/2+2)))]));
+
+  log(`${enemy.name}が出現！`, enemy.metal?"log-metal":"log-enemy");
+}
+
+function startBoss(){
+  isBoss=true;
+  bossEnraged=false;
+  escapeCount=0;
+  enemy={
+    name:bossBase.name,
+    hp:bossBase.maxHp,
+    maxHp:bossBase.maxHp,
+    atk:bossBase.atk,
+    def:bossBase.def,
+    minDmg:bossBase.minDmg
+  };
+  log("魔王が現れた！","log-boss");
+}
+
+/* ===== 行動 ===== */
+function attack(){
+  if(!enemy) return;
+  let crit=Math.random()<player.crit;
+  let dmg=player.atk+player.weapon.atk;
+  if(crit){
+    dmg*=2;
+    log("クリティカル！","log-critical");
+  }
+  enemy.hp-=dmg;
+  log(`${enemy.name}に${dmg}ダメージ`,`log-player`);
+  if(enemy.hp<=0){ win(); return; }
+  enemyTurn();
+}
+
+function enemyTurn(){
+  if(isBoss && !bossEnraged && enemy.hp/enemy.maxHp<=0.3){
+    bossEnraged=true;
+    enemy.atk+=15;
+    enemy.def-=5;
+    log("魔王が狂暴化した！","log-boss");
+  }
+  let dmg=Math.max(enemy.minDmg,enemy.atk-player.def);
+  if(Math.random()<0.1 && player.def>enemy.atk) dmg=0;
+  player.hp-=dmg;
+  log(`${enemy.name}の攻撃 ${dmg}ダメージ`,"log-enemy");
+  if(player.hp<=0) gameOver();
+}
+
+function run(){
+  if(!enemy) return;
+  escapeCount++;
+  if(escapeCount>=3 || Math.random()<0.5){
+    log("逃走成功");
+    enemy=null;
+    player.stats.run++;
+  }else{
+    log("逃走失敗");
+    enemyTurn();
+  }
+}
+
+function usePotion(){
+  if(player.potion<=0) return;
+  player.potion--;
+  player.stats.potion++;
+  player.hp=Math.min(player.maxHp,player.hp+player.potionHeal);
+  log(`HP回復 +${player.potionHeal}`);
+}
+
+/* ===== 勝利・成長 ===== */
+function win(){
+  log(`${enemy.name}を倒した！`);
+  player.exp+=enemy.exp;
+  player.gold+=enemy.gold;
+  player.stats.kill++;
+  player.stats.goldTotal+=enemy.gold;
+  while(player.exp>=player.nextExp) levelUp();
+  enemy=null;
+}
+
+function levelUp(){
+  player.exp-=player.nextExp;
+  let oldAtk=player.atk, oldDef=player.def;
+  player.lv++;
+  player.maxHp+=10;
+  player.hp=player.maxHp;
+  player.atk+=2;
+  player.def+=1;
+  player.crit+=0.005;
+  player.potionHeal++;
+  player.nextExp+=5+(player.lv%5===0?10:0);
+  log(`LvUP! ATK ${oldAtk}→${player.atk} DEF ${oldDef}→${player.def}`);
+}
+
+/* ===== ショップ ===== */
+function openShop(){
+  const shop=document.getElementById("shop");
+  shop.style.display="block";
+  shop.innerHTML="<b>ショップ</b><br>";
+  const weapons=[
+    {name:"短剣",atk:3,price:30},
+    {name:"剣",atk:6,price:80},
+    {name:"大剣",atk:10,price:200},
+    {name:"魔剣",atk:15,price:500},
+    {name:"伝説の剣",atk:25,price:1200}
+  ];
+  weapons.forEach(w=>{
+    const b=document.createElement("button");
+    b.textContent=`${w.name} ${w.price}G`;
+    b.onclick=()=>{ if(player.gold>=w.price){ player.gold-=w.price; player.weapon=w; updateStatus(); }};
+    shop.appendChild(b);
+  });
+  const p=document.createElement("button");
+  p.textContent="ポーション 20G";
+  p.onclick=()=>{ if(player.gold>=20){ player.gold-=20; player.potion++; updateStatus(); }};
+  shop.appendChild(p);
+}
+
+/* ===== 終了 ===== */
+function gameOver(){
+  alert("ゲームオーバー");
+  location.reload();
+}
+
+updateStatus();
+</script>
+</body>
+</html>
